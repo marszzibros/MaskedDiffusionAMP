@@ -1,12 +1,13 @@
-"""Valid and connected rates for every cell of a sampling sweep.
+"""GenMol evaluation metrics (with `connected` as validity) for every cell of a sampling sweep.
 
     python evaluation/sweep.py xh_dfs_single_seed0 xh_raw_single      # run names under output/
-    python evaluation/sweep.py output/xh_dfs_single_seed0 --out results/valid_connected.csv
+    python evaluation/sweep.py output/xh_dfs_single_seed0 --out results/sweep_scores.csv
 
-valid       share of samples whose SAFE string decodes to a molecule (convertible to SMILES)
-connected   share of samples that decode to one connected molecule (valid, and a single piece)
+connected   share of all samples that decode to one connected molecule
+uniqueness  share of connected samples with distinct canonical SMILES
+diversity   internal chemical diversity among unique connected samples (TDC Evaluator('diversity'))
+quality     share of all samples that are unique, connected, and satisfy QED >= 0.6 and SA <= 4
 
-Both are shares of all samples in the file, so connected <= valid. They are the functions run.py reports.
 A run folder holds sweep folders (sweep/, sweep_eta/, sweep_matched/), each with one CSV per sampling cell:
 steps<S>_eta<E>[_nogrammar].csv or steps<S>_t<T>_c<C>_b<B>[_nogrammar].csv. `repair` is off when the name says nogrammar.
 """
@@ -19,12 +20,12 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))     # the metric files sit beside this one
 
-from connectivity import connected                           # noqa: E402
 from loading import load_samples                             # noqa: E402
-from validity import validity                                # noqa: E402
+from run import build_oracles, evaluate                      # noqa: E402
 
 OUTPUT = Path(__file__).resolve().parents[1] / "output"
 CELL = re.compile(r"steps(\d+)_(.+?)(_nogrammar)?$")
+METRICS = ["connected", "uniqueness", "diversity", "quality"]
 
 
 def run_dir(arg):
@@ -42,14 +43,15 @@ def cells(run):
         yield path.parent.name, path
 
 
-def score_run(run):
+def score_run(run, oracles):
     rows = []
     for sweep, path in cells(run):
         steps, eta, off = CELL.fullmatch(path.stem).groups()
         samples = load_samples(path)
+        scores = evaluate(samples, oracles=oracles)
         rows.append({
             "run": run.name, "sweep": sweep, "steps": int(steps), "eta": eta, "repair": "off" if off else "on",
-            "n": len(samples), "valid": validity(samples), "connected": connected(samples),
+            "n": len(samples), **scores,
         })
     return rows
 
@@ -60,7 +62,8 @@ def main():
     ap.add_argument("--out", default=None, help="write every cell to this CSV")
     args = ap.parse_args()
 
-    rows = [row for arg in args.runs for row in score_run(run_dir(arg))]
+    oracles = build_oracles()
+    rows = [row for arg in args.runs for row in score_run(run_dir(arg), oracles)]
     if not rows:
         raise SystemExit("no sweep cells found (expected <run>/sweep*/steps*.csv)")
     df = pd.DataFrame(rows)
@@ -69,8 +72,8 @@ def main():
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(args.out, index=False, float_format="%.4f")
-    short = df.groupby("run")[["valid", "connected"]].agg(["mean", "min", "max"])
-    with pd.option_context("display.width", 200, "display.max_rows", None, "display.float_format", "{:.3f}".format):
+    short = df.groupby("run")[METRICS].agg(["mean", "min", "max"])
+    with pd.option_context("display.width", 200, "display.max_rows", None, "display.float_format", "{:.4f}".format):
         print(df.to_string(index=False))
         print("\nacross cells")
         print(short)

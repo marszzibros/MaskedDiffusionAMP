@@ -3,15 +3,11 @@
 Each SMILES is parsed once here, so the metrics do not each re-parse the same molecule.
 """
 from dataclasses import dataclass
-from pathlib import Path
 
 import pandas as pd
 from rdkit import Chem, RDLogger
 
 RDLogger.DisableLog("rdApp.*")
-
-# the corpus the models train on; its `smiles` column is the same for the xh and amide corpora
-CORPUS = str(Path(__file__).resolve().parents[1] / "data" / "xh" / "corpus" / "modified_amp_safe.csv")
 
 
 @dataclass(frozen=True)
@@ -47,12 +43,3 @@ def load_samples(path):
         out.append(Sample(safe, Chem.MolToSmiles(mol) if mol is not None else None, mol))
     return out
 
-
-def load_reference(path=CORPUS, ignore_stereo=False):
-    """Set of canonical SMILES of the training corpus: what novelty is measured against."""
-    out = set()
-    for smiles in pd.read_csv(path)["smiles"].dropna():
-        mol = parse(smiles)
-        if mol is not None:
-            out.add(Chem.MolToSmiles(mol, isomericSmiles=not ignore_stereo))
-    return out
