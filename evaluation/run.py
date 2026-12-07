@@ -21,6 +21,49 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # the metric 
 from connectivity import connected as validity, is_connected  # noqa: E402
 from loading import load_samples                             # noqa: E402
 
+import numpy as np
+from rdkit import Chem, DataStructs
+from rdkit.Chem import AllChem
+
+def compute_diversity_r3(smiles_list, use_counts=True, use_features=False):
+    """
+    Computes average pairwise Tanimoto distance using radius=3 Morgan fingerprints.
+    
+    Args:
+        smiles_list: Iterable of valid SMILES strings.
+        use_counts: If True, uses count-based fingerprints (recommended for peptides 
+                    to prevent bit saturation). If False, uses TDC's 2048-bit binary vector.
+        use_features: If True, uses pharmacophore features (FCFP6).
+    """
+    mols = [Chem.MolFromSmiles(s) for s in smiles_list]
+    mols = [m for m in mols if m is not None]
+    
+    n = len(mols)
+    if n < 2:
+        return 0.0
+
+    if use_counts:
+        fps = [
+            AllChem.GetHashedMorganFingerprint(m, radius=3, useFeatures=use_features) 
+            for m in mols
+        ]
+    else:
+        fps = [
+            AllChem.GetMorganFingerprintAsBitVect(m, radius=3, nBits=2048, useFeatures=use_features) 
+            for m in mols
+        ]
+
+    # Compute pairwise Tanimoto distances efficiently using BulkTanimotoSimilarity
+    total_distance = 0.0
+    num_pairs = n * (n - 1) / 2
+    
+    for i in range(1, n):
+        # BulkTanimotoSimilarity compares fps[i] against all previous fingerprints fps[:i] at once
+        sims = DataStructs.BulkTanimotoSimilarity(fps[i], fps[:i])
+        total_distance += sum(1.0 - s for s in sims)
+
+    return float(total_distance / num_pairs)
+
 # PyTDC imports `rdkit.six`, which RDKit >= 2024.03 removed; alias it to `six` before importing `tdc`.
 if "rdkit.six" not in sys.modules:
     _rdkit_six = types.ModuleType("rdkit.six")
