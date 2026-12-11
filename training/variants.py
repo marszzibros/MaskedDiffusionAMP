@@ -1,15 +1,15 @@
-"""The corpus + vocabulary pairs: xh (BRICS, the shipped one) and amide (amide_brics), each with DFS or raw labels.
+"""The corpus + vocabulary pairs: xh (plain BRICS) and amide (amide_brics), each with DFS-ordered or unordered labels.
 
 Each vocabulary was fitted to its own corpus and its `type` column drives the two-schedule masking, so a
 corpus is never used with another's vocabulary. All of it lives in data/:
 
-    --tokenizer xh    --order dfs    data/xh/             the shipped BRICS corpus and its 226-token vocabulary
-    --tokenizer xh    --order raw    data/brics_raw/      plain BRICS, the encoder's own label numbering
+    --tokenizer xh    --order dfs    data/brics/                  plain BRICS, labels renumbered in DFS order
+    --tokenizer xh    --order raw    data/brics_unordered/        plain BRICS, the encoder's own label numbering
     --tokenizer amide --order dfs    data/amide_brics/
-    --tokenizer amide --order raw    data/amide_brics_raw/
+    --tokenizer amide --order raw    data/amide_brics_unordered/
 
-data/dbaasp/ holds the peptide and activity tables every variant is paired with. The build folders are made by
-`python -m dataset_build.build` (see the README).
+(`xh` and `raw` are the names the command line has always used; the folders are called brics and unordered.)
+
 """
 import os
 from dataclasses import dataclass
@@ -20,9 +20,12 @@ DATA = ROOT / "data"
 VARIANTS = ("xh", "amide")
 ORDERS = ("dfs", "raw")
 
-_FOLDER = {("xh", "dfs"): "xh", ("xh", "raw"): "brics_raw",
-           ("amide", "dfs"): "amide_brics", ("amide", "raw"): "amide_brics_raw"}
-_BUILD = {"brics_raw": "--rule brics --order raw", "amide_brics": "", "amide_brics_raw": "--order raw"}
+_FOLDER = {("xh", "dfs"): "brics", ("xh", "raw"): "brics_unordered",
+           ("amide", "dfs"): "amide_brics", ("amide", "raw"): "amide_brics_unordered"}
+_BUILD = {"brics_unordered": "--corpus data/brics/corpus/modified_amp_safe.csv --rule brics --order raw "
+                             "--out_dir data/brics_unordered",
+          "amide_brics_unordered": "--corpus data/amide_brics/corpus/modified_amp_safe.csv --order raw "
+                                   "--out_dir data/amide_brics_unordered"}
 
 
 @dataclass(frozen=True)
@@ -35,10 +38,10 @@ class Variant:
 
 def add_args(ap):
     ap.add_argument("--tokenizer", choices=VARIANTS, default="xh",
-                    help="xh = shipped BRICS corpus and vocabulary; amide = the amide_brics pair")
+                    help="xh = the plain-BRICS corpus and vocabulary (data/brics); amide = the amide_brics pair")
     ap.add_argument("--order", choices=ORDERS, default="dfs",
-                    help="dfs = attachment labels renumbered in DFS order (the shipped convention); "
-                         "raw = the encoder's own numbering. Each has its own refit vocabulary.")
+                    help="dfs = attachment labels renumbered in DFS order; "
+                         "raw = the encoder's own numbering, the '_unordered' folders. Each has its own vocabulary.")
 
 
 def resolve(name, order="dfs"):
