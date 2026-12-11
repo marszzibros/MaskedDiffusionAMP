@@ -1,0 +1,25 @@
+{
+  "slicer": "amide_brics",
+  "order": "raw",
+  "source": "data/amide_brics/corpus/modified_amp_safe.csv (amp_id, smiles)",
+  "built_with": "the same toolchain as the ordered corpora (safe-mol 0.2.1, RDKit 2026.9.3)",
+  "corpus": {
+    "n_in": 24175,
+    "n_kept": 24175,
+    "n_dropped": 0,
+    "n_brics_fallback": 1308,
+    "drop_reasons": {}
+  },
+  "vocab": {
+    "vocab_size": 399,
+    "type_counts": {
+      "chemistry": 313,
+      "topology": 81,
+      "special": 5
+    },
+    "unk_in_500": 0,
+    "appearance_number": null,
+    "unk_strings_all": 0,
+    "lossy_decodes_all": 0
+  }
+}
