@@ -333,6 +333,311 @@ class DiscreteFlowMatching(L.LightningModule):
                 dot_token_id = token_id
         return open_paren_id, close_paren_id, dot_token_id, linkage_token_ids
 
+    # def _check_and_mask_grammar(
+    #     self,
+    #     seq_tensor,
+    #     length_tensor,
+    #     open_paren_id,
+    #     close_paren_id,
+    #     dot_token_id,
+    #     linkage_token_ids,
+    # ):
+    #     """One-shot topological graph repair at t = 0.50.
+
+    #     Enforces:
+    #       1. Syntactically valid parentheses & dot boundaries (no `(4)`, `()`, `..`, `.4`, or unclosed parens).
+    #       2. No self-looped amino acid fragments (`N%k...C%k=O`) or intra/inter label collisions.
+    #       3. Every inter-fragment linkage appears in exactly 2 distinct fragments (pairs up orphans and excess duplicates).
+    #       4. Connected fragment graph: bridges disconnected components and prunes trailing redundant fragments.
+    #     """
+    #     B, L = seq_tensor.shape
+    #     batch_invalid_mask = torch.zeros_like(seq_tensor, dtype=torch.bool)
+    #     any_invalid = False
+
+    #     seq_np = seq_tensor.cpu().numpy().copy()
+    #     len_np = length_tensor.cpu().numpy()
+    #     ordered_link_ids = sorted(int(t) for t in linkage_token_ids)
+
+    #     for i in range(B):
+    #         L_i = int(len_np[i])
+    #         seq = seq_np[i, :L_i]
+
+    #         # --- Step 1: Positional syntax cleanup (dots & parentheses) ---
+    #         # Mask leading/trailing dots and consecutive dots '..'
+    #         for j in range(L_i):
+    #             tok = int(seq[j])
+    #             if dot_token_id is not None and tok == dot_token_id:
+    #                 if j == 0 or j == L_i - 1 or (j > 0 and int(seq[j - 1]) == dot_token_id):
+    #                     batch_invalid_mask[i, j] = True
+    #                     any_invalid = True
+    #                     seq[j] = self.mask_token_id
+
+    #         # Mask linkages immediately following '(' (e.g. hallucinated `(4)` inside `(C)` sidechain)
+    #         for j in range(1, L_i):
+    #             if int(seq[j]) in linkage_token_ids and int(seq[j - 1]) == open_paren_id:
+    #                 batch_invalid_mask[i, j] = True
+    #                 any_invalid = True
+    #                 seq[j] = self.mask_token_id
+
+    #         # Balance parentheses per fragment and disallow literal empty '()' (j == open_pos + 1)
+    #         stack = []
+    #         invalid_parens = []
+    #         for j in range(L_i):
+    #             tok = int(seq[j])
+    #             if dot_token_id is not None and tok == dot_token_id:
+    #                 invalid_parens.extend(stack)
+    #                 stack.clear()
+    #             elif tok == open_paren_id:
+    #                 stack.append(j)
+    #             elif tok == close_paren_id:
+    #                 if len(stack) > 0:
+    #                     open_pos = stack.pop()
+    #                     if j == open_pos + 1:
+    #                         invalid_parens.append(open_pos)
+    #                         invalid_parens.append(j)
+    #                 else:
+    #                     invalid_parens.append(j)
+    #         invalid_parens.extend(stack)
+
+    #         for j in invalid_parens:
+    #             batch_invalid_mask[i, j] = True
+    #             any_invalid = True
+    #             seq[j] = self.mask_token_id
+
+    #         # --- Step 2: Segment into fragments and classify intra vs inter linkages ---
+    #         frags = []  # list of (start, end)
+    #         f_start = 0
+    #         for j in range(L_i):
+    #             if dot_token_id is not None and int(seq[j]) == dot_token_id:
+    #                 frags.append((f_start, j))
+    #                 f_start = j + 1
+    #         frags.append((f_start, L_i))
+    #         num_frags = len(frags)
+
+    #         frag_token_pos = {}  # (f_id, tok_id) -> [pos, ...]
+    #         used_toks = set()
+    #         for f_id, (s_pos, e_pos) in enumerate(frags):
+    #             for j in range(s_pos, e_pos):
+    #                 tok = int(seq[j])
+    #                 if tok in linkage_token_ids:
+    #                     frag_token_pos.setdefault((f_id, tok), []).append(j)
+    #                     used_toks.add(tok)
+
+    #         inter_positions = {}  # tok_id -> [(pos, f_id), ...]
+    #         unpaired = []  # [(pos, f_id, tok_id), ...]
+
+    #         def get_free_tok():
+    #             for cand in ordered_link_ids:
+    #                 if cand not in used_toks:
+    #                     used_toks.add(cand)
+    #                     return cand
+    #             return ordered_link_ids[-1]
+
+    #         for (f_id, tok), pos_list in frag_token_pos.items():
+    #             if len(pos_list) % 2 == 1:
+    #                 # Odd count in fragment: last occurrence is an inter-fragment attachment
+    #                 inter_positions.setdefault(tok, []).append((pos_list[-1], f_id))
+
+    #         # Detect self-looped isolated fragments (e.g. `N7[C@@H](CC(C)C)C7=O` which has 0 odd linkages
+    #         # and one linkage appearing twice) so we can splice them into the main chain in Step 4B.
+    #         self_loop_frags = []  # [(f_id, p1, p2, tok), ...]
+    #         if num_frags > 1:
+    #             for f_id in range(num_frags):
+    #                 f_toks = [(tok, pos_list) for (f2, tok), pos_list in frag_token_pos.items() if f2 == f_id]
+    #                 has_odd = any(len(pl) % 2 == 1 for _, pl in f_toks)
+    #                 if not has_odd and len(f_toks) == 1 and len(f_toks[0][1]) == 2:
+    #                     tok, pl = f_toks[0]
+    #                     self_loop_frags.append((f_id, pl[0], pl[1], tok))
+
+    #         for tok in inter_positions:
+    #             inter_positions[tok].sort(key=lambda x: x[0])
+
+    #         # --- Step 3: Build initial Union-Find from unambiguous 2-occurrence linkages ---
+    #         parent = list(range(num_frags))
+    #         comp_size = [1] * num_frags
+    #         frag_lens = [e_pos - s_pos for s_pos, e_pos in frags]
+    #         cycle_edges = []  # [(tok, (pos1, f1), (pos2, f2)), ...]
+    #         active_pairs = {}  # tok -> [(pos1, f1), (pos2, f2)]
+
+    #         def find(x_f):
+    #             while parent[x_f] != x_f:
+    #                 parent[x_f] = parent[parent[x_f]]
+    #                 x_f = parent[x_f]
+    #             return x_f
+
+    #         def union(a_f, b_f):
+    #             ra, rb = find(a_f), find(b_f)
+    #             if ra != rb:
+    #                 if comp_size[ra] < comp_size[rb]:
+    #                     ra, rb = rb, ra
+    #                 parent[rb] = ra
+    #                 comp_size[ra] += comp_size[rb]
+    #                 return True
+    #             return False
+
+    #         for tok, pf_list in inter_positions.items():
+    #             if len(pf_list) == 2:
+    #                 if pf_list[0][1] != pf_list[1][1]:
+    #                     active_pairs[tok] = pf_list
+    #                     if not union(pf_list[0][1], pf_list[1][1]):
+    #                         cycle_edges.append((tok, pf_list[0], pf_list[1]))
+    #                 else:
+    #                     unpaired.append((pf_list[0][0], pf_list[0][1], tok))
+    #                     unpaired.append((pf_list[1][0], pf_list[1][1], tok))
+    #             elif len(pf_list) == 1:
+    #                 unpaired.append((pf_list[0][0], pf_list[0][1], tok))
+
+    #         # Now resolve linkages with >= 3 occurrences:
+    #         # Among even-indexed outlier candidates (which preserve adjacent DFS pairs),
+    #         # prefer the candidate that maximizes inter-component merges and minimizes pair token distance.
+    #         for tok, pf_list in inter_positions.items():
+    #             if len(pf_list) % 2 == 1 and len(pf_list) >= 3:
+    #                 best_idx = 0
+    #                 best_key = (-1, float('inf'))
+    #                 for cand_idx in range(0, len(pf_list), 2):
+    #                     rem = pf_list[:cand_idx] + pf_list[cand_idx + 1 :]
+    #                     merges = sum(
+    #                         1 for k in range(0, len(rem), 2)
+    #                         if rem[k][1] != rem[k + 1][1] and find(rem[k][1]) != find(rem[k + 1][1])
+    #                     )
+    #                     cost = sum(rem[k + 1][0] - rem[k][0] for k in range(0, len(rem), 2))
+    #                     key = (merges, -cost)
+    #                     if key > best_key:
+    #                         best_key = key
+    #                         best_idx = cand_idx
+    #                 unpaired.append((pf_list[best_idx][0], pf_list[best_idx][1], tok))
+    #                 rem = pf_list[:best_idx] + pf_list[best_idx + 1 :]
+    #                 for k in range(0, len(rem), 2):
+    #                     if rem[k][1] != rem[k + 1][1]:
+    #                         use_t = tok if k == 0 else get_free_tok()
+    #                         used_toks.add(use_t)
+    #                         seq_tensor[i, rem[k][0]] = use_t
+    #                         seq_tensor[i, rem[k + 1][0]] = use_t
+    #                         active_pairs[use_t] = [rem[k], rem[k + 1]]
+    #                         if not union(rem[k][1], rem[k + 1][1]):
+    #                             cycle_edges.append((use_t, rem[k], rem[k + 1]))
+    #                     else:
+    #                         unpaired.append((rem[k][0], rem[k][1], tok))
+    #                         unpaired.append((rem[k + 1][0], rem[k + 1][1], tok))
+    #             elif len(pf_list) >= 4 and len(pf_list) % 2 == 0:
+    #                 for k in range(0, len(pf_list), 2):
+    #                     if pf_list[k][1] != pf_list[k + 1][1]:
+    #                         use_t = tok if k == 0 else get_free_tok()
+    #                         used_toks.add(use_t)
+    #                         seq_tensor[i, pf_list[k][0]] = use_t
+    #                         seq_tensor[i, pf_list[k + 1][0]] = use_t
+    #                         active_pairs[use_t] = [pf_list[k], pf_list[k + 1]]
+    #                         if not union(pf_list[k][1], pf_list[k + 1][1]):
+    #                             cycle_edges.append((use_t, pf_list[k], pf_list[k + 1]))
+    #                     else:
+    #                         unpaired.append((pf_list[k][0], pf_list[k][1], tok))
+    #                         unpaired.append((pf_list[k + 1][0], pf_list[k + 1][1], tok))
+
+    #         # --- Step 4: Component-aware pairing of unpaired attachments ---
+    #         unpaired.sort(key=lambda x: x[0])
+    #         used_unpaired = [False] * len(unpaired)
+
+    #         # Pass 4A: Pair unpaired attachments across different components, prioritizing:
+    #         #   1. Merging two multi-fragment chains (comp_size[f1] > 1 and comp_size[f2] > 1)
+    #         #   2. Merging any two different components where at least one is a chain (comp_size > 1)
+    #         #   3. Closer token distance
+    #         for idx1 in range(len(unpaired)):
+    #             if used_unpaired[idx1]:
+    #                 continue
+    #             pos1, f1, tok1 = unpaired[idx1]
+    #             best_idx2 = None
+    #             best_key = (-1, -1, -1, -float('inf'))
+    #             for idx2 in range(idx1 + 1, len(unpaired)):
+    #                 if used_unpaired[idx2]:
+    #                     continue
+    #                 pos2, f2, tok2 = unpaired[idx2]
+    #                 if f2 == f1:
+    #                     continue
+    #                 diff_comp = int(find(f1) != find(f2))
+    #                 both_chains = int(comp_size[find(f1)] > 1 and comp_size[find(f2)] > 1)
+    #                 any_chain = int(comp_size[find(f1)] > 1 or comp_size[find(f2)] > 1)
+    #                 key = (diff_comp, both_chains, any_chain, -(pos2 - pos1))
+    #                 if key > best_key:
+    #                     best_key = key
+    #                     best_idx2 = idx2
+    #             if best_idx2 is not None:
+    #                 pos2, f2, tok2 = unpaired[best_idx2]
+    #                 # Pick a token ID not already used as an active pair or intra-fragment ring in f1/f2
+    #                 f1_rings = {t for (ff, t) in frag_token_pos if ff == f1 and t != tok1}
+    #                 f2_rings = {t for (ff, t) in frag_token_pos if ff == f2 and t != tok2}
+    #                 if tok1 not in active_pairs and tok1 not in f2_rings:
+    #                     target_tok = tok1
+    #                 elif tok2 not in active_pairs and tok2 not in f1_rings:
+    #                     target_tok = tok2
+    #                 else:
+    #                     target_tok = get_free_tok()
+    #                 used_toks.add(target_tok)
+    #                 seq_tensor[i, pos1] = target_tok
+    #                 seq_tensor[i, pos2] = target_tok
+    #                 pair_entry = [(pos1, f1), (pos2, f2)]
+    #                 active_pairs[target_tok] = pair_entry
+    #                 if not union(f1, f2):
+    #                     cycle_edges.append((target_tok, pair_entry[0], pair_entry[1]))
+    #                 used_unpaired[idx1] = True
+    #                 used_unpaired[best_idx2] = True
+
+    #         # If a single leftover unpaired attachment remains on an isolated 2-token cap fragment (e.g. `.N%14`),
+    #         # absorb it into the adjacent fragment by masking its dot separator and orphan linkage token
+    #         # so it doesn't decode into a disconnected `.N` (ammonia) molecule.
+    #         for idx1 in range(len(unpaired)):
+    #             if not used_unpaired[idx1]:
+    #                 pos1, f1, tok1 = unpaired[idx1]
+    #                 if num_frags > 1 and comp_size[find(f1)] == 1 and frag_lens[f1] <= 2:
+    #                     s_pos, e_pos = frags[f1]
+    #                     dot_pos = s_pos - 1 if s_pos > 0 else e_pos
+    #                     if 0 <= dot_pos < L_i:
+    #                         batch_invalid_mask[i, dot_pos] = True
+    #                     batch_invalid_mask[i, pos1] = True
+    #                     any_invalid = True
+
+    #         # Pass 4B: Splice any self-looped isolated residue (`N7[C@@H](...)C7=O`) into the nearest active edge
+    #         if self_loop_frags and active_pairs:
+    #             for f_id, p1, p2, orig_tok in self_loop_frags:
+    #                 if comp_size[find(f_id)] > 1:
+    #                     continue
+    #                 # Find the active edge closest in token position to p1
+    #                 best_tokA = min(
+    #                     active_pairs.keys(),
+    #                     key=lambda tA: min(abs(active_pairs[tA][0][0] - p1), abs(active_pairs[tA][1][0] - p1)),
+    #                 )
+    #                 (pA1, fA1), (pA2, fA2) = active_pairs[best_tokA]
+    #                 new_tok = orig_tok if orig_tok not in active_pairs else get_free_tok()
+    #                 used_toks.add(new_tok)
+    #                 # Splice fA1 --(best_tokA)-- f_id(p1, p2) --(new_tok)-- fA2
+    #                 seq_tensor[i, p1] = best_tokA
+    #                 seq_tensor[i, p2] = new_tok
+    #                 seq_tensor[i, pA2] = new_tok
+    #                 active_pairs[best_tokA] = [(pA1, fA1), (p1, f_id)]
+    #                 active_pairs[new_tok] = [(p2, f_id), (pA2, fA2)]
+    #                 union(fA1, f_id)
+
+    #         # --- Step 5: Bridge disconnected components using cycle edges ---
+    #         # Swapping a cycle edge (u1-v1) in component A with any edge (u2-v2) in component B
+    #         # opens the cycle and splices it into component B without disconnecting component A!
+    #         if num_frags > 1 and cycle_edges:
+    #             for c_tok, (pC1, fC1), (pC2, fC2) in list(cycle_edges):
+    #                 r_cycle = find(fC1)
+    #                 # Look for any active edge in a different component
+    #                 other_edge = None
+    #                 for tokB, ((pB1, fB1), (pB2, fB2)) in active_pairs.items():
+    #                     if find(fB1) != r_cycle:
+    #                         other_edge = (tokB, (pB1, fB1), (pB2, fB2))
+    #                         break
+    #                 if other_edge is not None:
+    #                     tokB, (pB1, fB1), (pB2, fB2) = other_edge
+    #                     seq_tensor[i, pC2] = tokB
+    #                     seq_tensor[i, pB1] = c_tok
+    #                     active_pairs[c_tok] = [(pC1, fC1), (pB1, fB1)]
+    #                     active_pairs[tokB] = [(pC2, fC2), (pB2, fB2)]
+    #                     union(fC1, fB1)
+
+    #     return batch_invalid_mask, any_invalid
+    
     def _check_and_mask_grammar(
         self,
         seq_tensor,
@@ -345,44 +650,80 @@ class DiscreteFlowMatching(L.LightningModule):
         """One-shot topological graph repair at t = 0.50.
 
         Enforces:
-          1. Syntactically valid parentheses & dot boundaries (no `(4)`, `()`, `..`, `.4`, or unclosed parens).
-          2. No self-looped amino acid fragments (`N%k...C%k=O`) or intra/inter label collisions.
-          3. Every inter-fragment linkage appears in exactly 2 distinct fragments (pairs up orphans and excess duplicates).
-          4. Connected fragment graph: bridges disconnected components and prunes trailing redundant fragments.
+        1. Valid dots, parentheses, and linkage placements (no `..`, `...`, `.4`, `(4)`, `()`, `N11`).
+        2. Zero intra-fragment vs. inter-fragment linkage interval collisions (protects macrocycles & aromatics).
+        3. Zero surviving orphan or excess inter-fragment linkages.
+        4. Guaranteed single connected fragment graph (pairs -> splices -> cycle-bridges -> prunes stray comps).
         """
         B, L = seq_tensor.shape
         batch_invalid_mask = torch.zeros_like(seq_tensor, dtype=torch.bool)
         any_invalid = False
 
         seq_np = seq_tensor.cpu().numpy().copy()
-        len_np = length_tensor.cpu().numpy()
+        len_np = length_tensor.cpu().numpy().copy()
         ordered_link_ids = sorted(int(t) for t in linkage_token_ids)
+        fill_tail_id = self.pad_token_id if self.pad_token_id is not None else self.mask_token_id
 
         for i in range(B):
             L_i = int(len_np[i])
-            seq = seq_np[i, :L_i]
+            if L_i <= 0:
+                continue
+            orig_seq = seq_np[i, :L_i].copy()
+            seq = orig_seq.copy()
+            delete_pos = set()  # 纯多余拓扑符号/孤立碎片 -> 左移删除
+            mask_pos = set()    # 错占化学原位的符号 -> Mask 交由后半程填化学 Token
 
-            # --- Step 1: Positional syntax cleanup (dots & parentheses) ---
-            # Mask leading/trailing dots and consecutive dots '..'
+            # --- Step 1: Positional syntax cleanup ---
+            # 1A. Leading, trailing, and any run of consecutive dots ('..', '...')
+            seen_non_dot = False
+            prev_was_kept_dot = False
+            last_kept_dot = None
             for j in range(L_i):
                 tok = int(seq[j])
                 if dot_token_id is not None and tok == dot_token_id:
-                    if j == 0 or j == L_i - 1 or (j > 0 and int(seq[j - 1]) == dot_token_id):
-                        batch_invalid_mask[i, j] = True
-                        any_invalid = True
+                    if not seen_non_dot or prev_was_kept_dot:
+                        delete_pos.add(j)
                         seq[j] = self.mask_token_id
+                    else:
+                        prev_was_kept_dot = True
+                        last_kept_dot = j
+                else:
+                    seen_non_dot = True
+                    prev_was_kept_dot = False
+            if prev_was_kept_dot and last_kept_dot is not None:
+                delete_pos.add(last_kept_dot)
+                seq[last_kept_dot] = self.mask_token_id
 
-            # Mask linkages immediately following '(' (e.g. hallucinated `(4)` inside `(C)` sidechain)
-            for j in range(1, L_i):
-                if int(seq[j]) in linkage_token_ids and int(seq[j - 1]) == open_paren_id:
-                    batch_invalid_mask[i, j] = True
-                    any_invalid = True
-                    seq[j] = self.mask_token_id
+            # 1B. Invalid linkage placements: j==0, after '.', after '(', or same-atom duplicate ('N11')
+            last_kept_tok = None
+            for j in range(L_i):
+                if j in delete_pos:
+                    continue
+                tok = int(seq[j])
+                orig_tok = int(orig_seq[j])
+                if tok in linkage_token_ids:
+                    if last_kept_tok is None:
+                        mask_pos.add(j)
+                        seq[j] = self.mask_token_id
+                    elif dot_token_id is not None and last_kept_tok == dot_token_id:
+                        mask_pos.add(j)
+                        seq[j] = self.mask_token_id
+                    elif open_paren_id is not None and last_kept_tok == open_paren_id:
+                        mask_pos.add(j)
+                        seq[j] = self.mask_token_id
+                    elif last_kept_tok == orig_tok:
+                        # 同原子重复连接符 (如 N11, C%10%10) -> 直接删除多余的后者
+                        delete_pos.add(j)
+                        seq[j] = self.mask_token_id
+                        continue
+                last_kept_tok = int(orig_seq[j]) if j not in mask_pos else self.mask_token_id
 
-            # Balance parentheses per fragment and disallow literal empty '()' (j == open_pos + 1)
+            # 1C. Balance parentheses per fragment and disallow empty '()'
             stack = []
             invalid_parens = []
             for j in range(L_i):
+                if j in delete_pos:
+                    continue
                 tok = int(seq[j])
                 if dot_token_id is not None and tok == dot_token_id:
                     invalid_parens.extend(stack)
@@ -392,7 +733,8 @@ class DiscreteFlowMatching(L.LightningModule):
                 elif tok == close_paren_id:
                     if len(stack) > 0:
                         open_pos = stack.pop()
-                        if j == open_pos + 1:
+                        has_content = any(k not in delete_pos for k in range(open_pos + 1, j))
+                        if not has_content:
                             invalid_parens.append(open_pos)
                             invalid_parens.append(j)
                     else:
@@ -400,31 +742,34 @@ class DiscreteFlowMatching(L.LightningModule):
             invalid_parens.extend(stack)
 
             for j in invalid_parens:
-                batch_invalid_mask[i, j] = True
-                any_invalid = True
+                mask_pos.add(j)
                 seq[j] = self.mask_token_id
 
             # --- Step 2: Segment into fragments and classify intra vs inter linkages ---
             frags = []  # list of (start, end)
             f_start = 0
             for j in range(L_i):
-                if dot_token_id is not None and int(seq[j]) == dot_token_id:
+                if j not in delete_pos and dot_token_id is not None and int(seq[j]) == dot_token_id:
                     frags.append((f_start, j))
                     f_start = j + 1
             frags.append((f_start, L_i))
             num_frags = len(frags)
 
-            frag_token_pos = {}  # (f_id, tok_id) -> [pos, ...]
+            frag_token_pos = {}    # (f_id, tok_id) -> [pos, ...]
+            intra_ring_frags = {}  # tok_id -> set of f_id where tok_id has >= 2 occurrences (intra-frag ring)
             used_toks = set()
+
             for f_id, (s_pos, e_pos) in enumerate(frags):
                 for j in range(s_pos, e_pos):
+                    if j in delete_pos:
+                        continue
                     tok = int(seq[j])
                     if tok in linkage_token_ids:
                         frag_token_pos.setdefault((f_id, tok), []).append(j)
                         used_toks.add(tok)
 
             inter_positions = {}  # tok_id -> [(pos, f_id), ...]
-            unpaired = []  # [(pos, f_id, tok_id), ...]
+            unpaired = []         # [(pos, f_id, tok_id), ...]
 
             def get_free_tok():
                 for cand in ordered_link_ids:
@@ -434,16 +779,16 @@ class DiscreteFlowMatching(L.LightningModule):
                 return ordered_link_ids[-1]
 
             for (f_id, tok), pos_list in frag_token_pos.items():
+                if len(pos_list) >= 2:
+                    intra_ring_frags.setdefault(tok, set()).add(f_id)
                 if len(pos_list) % 2 == 1:
-                    # Odd count in fragment: last occurrence is an inter-fragment attachment
                     inter_positions.setdefault(tok, []).append((pos_list[-1], f_id))
 
-            # Detect self-looped isolated fragments (e.g. `N7[C@@H](CC(C)C)C7=O` which has 0 odd linkages
-            # and one linkage appearing twice) so we can splice them into the main chain in Step 4B.
-            self_loop_frags = []  # [(f_id, p1, p2, tok), ...]
+            # Detect self-looped isolated fragments (`N7[C@@H](...)C7=O`)
+            self_loop_frags = []
             if num_frags > 1:
                 for f_id in range(num_frags):
-                    f_toks = [(tok, pos_list) for (f2, tok), pos_list in frag_token_pos.items() if f2 == f_id]
+                    f_toks = [(tok, pl) for (f2, tok), pl in frag_token_pos.items() if f2 == f_id]
                     has_odd = any(len(pl) % 2 == 1 for _, pl in f_toks)
                     if not has_odd and len(f_toks) == 1 and len(f_toks[0][1]) == 2:
                         tok, pl = f_toks[0]
@@ -452,11 +797,11 @@ class DiscreteFlowMatching(L.LightningModule):
             for tok in inter_positions:
                 inter_positions[tok].sort(key=lambda x: x[0])
 
-            # --- Step 3: Build initial Union-Find from unambiguous 2-occurrence linkages ---
+            # --- Step 3: Build Union-Find & resolve inter-fragment linkages ---
             parent = list(range(num_frags))
             comp_size = [1] * num_frags
-            frag_lens = [e_pos - s_pos for s_pos, e_pos in frags]
-            cycle_edges = []  # [(tok, (pos1, f1), (pos2, f2)), ...]
+            frag_lens = [sum(1 for p in range(s_pos, e_pos) if p not in delete_pos) for s_pos, e_pos in frags]
+            cycle_edges = []
             active_pairs = {}  # tok -> [(pos1, f1), (pos2, f2)]
 
             def find(x_f):
@@ -475,33 +820,60 @@ class DiscreteFlowMatching(L.LightningModule):
                     return True
                 return False
 
+            def has_intra_interval_collision(cand_tok, f1, f2):
+                """检查 cand_tok 是否在跨度 [min(f1,f2), max(f1,f2)] 内被用作片段内环号"""
+                f_lo, f_hi = (f1, f2) if f1 <= f2 else (f2, f1)
+                for rf in intra_ring_frags.get(cand_tok, ()):
+                    if f_lo <= rf <= f_hi:
+                        return True
+                return False
+
+            def commit_pair(preferred_tok, p1, f1, p2, f2):
+                if preferred_tok not in active_pairs and not has_intra_interval_collision(preferred_tok, f1, f2):
+                    use_t = preferred_tok
+                else:
+                    use_t = get_free_tok()
+                used_toks.add(use_t)
+                seq[p1] = use_t
+                seq[p2] = use_t
+                pair_entry = [(p1, f1), (p2, f2)]
+                active_pairs[use_t] = pair_entry
+                if not union(f1, f2):
+                    cycle_edges.append((use_t, pair_entry[0], pair_entry[1]))
+                return use_t
+
+            # 3A. Unambiguous 2-occurrence linkages
             for tok, pf_list in inter_positions.items():
                 if len(pf_list) == 2:
                     if pf_list[0][1] != pf_list[1][1]:
-                        active_pairs[tok] = pf_list
-                        if not union(pf_list[0][1], pf_list[1][1]):
-                            cycle_edges.append((tok, pf_list[0], pf_list[1]))
+                        commit_pair(tok, pf_list[0][0], pf_list[0][1], pf_list[1][0], pf_list[1][1])
                     else:
                         unpaired.append((pf_list[0][0], pf_list[0][1], tok))
                         unpaired.append((pf_list[1][0], pf_list[1][1], tok))
                 elif len(pf_list) == 1:
                     unpaired.append((pf_list[0][0], pf_list[0][1], tok))
 
-            # Now resolve linkages with >= 3 occurrences:
-            # Among even-indexed outlier candidates (which preserve adjacent DFS pairs),
-            # prefer the candidate that maximizes inter-component merges and minimizes pair token distance.
+            # 3B. Excess linkages (>= 3 occurrences): prefer merging full residues & dropping stray stubs
             for tok, pf_list in inter_positions.items():
                 if len(pf_list) % 2 == 1 and len(pf_list) >= 3:
                     best_idx = 0
-                    best_key = (-1, float('inf'))
+                    best_key = (-1, -1, -1, -float('inf'))
                     for cand_idx in range(0, len(pf_list), 2):
                         rem = pf_list[:cand_idx] + pf_list[cand_idx + 1 :]
+                        dropped_f = pf_list[cand_idx][1]
+                        dropped_is_stub = int(frag_lens[dropped_f] <= 2 and comp_size[find(dropped_f)] == 1)
+                        chain_merges = sum(
+                            1 for k in range(0, len(rem), 2)
+                            if rem[k][1] != rem[k + 1][1]
+                            and find(rem[k][1]) != find(rem[k + 1][1])
+                            and frag_lens[rem[k][1]] > 2 and frag_lens[rem[k + 1][1]] > 2
+                        )
                         merges = sum(
                             1 for k in range(0, len(rem), 2)
                             if rem[k][1] != rem[k + 1][1] and find(rem[k][1]) != find(rem[k + 1][1])
                         )
                         cost = sum(rem[k + 1][0] - rem[k][0] for k in range(0, len(rem), 2))
-                        key = (merges, -cost)
+                        key = (chain_merges, merges, dropped_is_stub, -cost)
                         if key > best_key:
                             best_key = key
                             best_idx = cand_idx
@@ -509,38 +881,25 @@ class DiscreteFlowMatching(L.LightningModule):
                     rem = pf_list[:best_idx] + pf_list[best_idx + 1 :]
                     for k in range(0, len(rem), 2):
                         if rem[k][1] != rem[k + 1][1]:
-                            use_t = tok if k == 0 else get_free_tok()
-                            used_toks.add(use_t)
-                            seq_tensor[i, rem[k][0]] = use_t
-                            seq_tensor[i, rem[k + 1][0]] = use_t
-                            active_pairs[use_t] = [rem[k], rem[k + 1]]
-                            if not union(rem[k][1], rem[k + 1][1]):
-                                cycle_edges.append((use_t, rem[k], rem[k + 1]))
+                            pref = tok if k == 0 else get_free_tok()
+                            commit_pair(pref, rem[k][0], rem[k][1], rem[k + 1][0], rem[k + 1][1])
                         else:
                             unpaired.append((rem[k][0], rem[k][1], tok))
                             unpaired.append((rem[k + 1][0], rem[k + 1][1], tok))
                 elif len(pf_list) >= 4 and len(pf_list) % 2 == 0:
                     for k in range(0, len(pf_list), 2):
                         if pf_list[k][1] != pf_list[k + 1][1]:
-                            use_t = tok if k == 0 else get_free_tok()
-                            used_toks.add(use_t)
-                            seq_tensor[i, pf_list[k][0]] = use_t
-                            seq_tensor[i, pf_list[k + 1][0]] = use_t
-                            active_pairs[use_t] = [pf_list[k], pf_list[k + 1]]
-                            if not union(pf_list[k][1], pf_list[k + 1][1]):
-                                cycle_edges.append((use_t, pf_list[k], pf_list[k + 1]))
+                            pref = tok if k == 0 else get_free_tok()
+                            commit_pair(pref, pf_list[k][0], pf_list[k][1], pf_list[k + 1][0], pf_list[k + 1][1])
                         else:
                             unpaired.append((pf_list[k][0], pf_list[k][1], tok))
                             unpaired.append((pf_list[k + 1][0], pf_list[k + 1][1], tok))
 
-            # --- Step 4: Component-aware pairing of unpaired attachments ---
+            # --- Step 4: Component-aware pairing & guaranteed orphan cleanup ---
             unpaired.sort(key=lambda x: x[0])
             used_unpaired = [False] * len(unpaired)
 
-            # Pass 4A: Pair unpaired attachments across different components, prioritizing:
-            #   1. Merging two multi-fragment chains (comp_size[f1] > 1 and comp_size[f2] > 1)
-            #   2. Merging any two different components where at least one is a chain (comp_size > 1)
-            #   3. Closer token distance
+            # Pass 4A: Pair unpaired attachments across distinct fragments/components
             for idx1 in range(len(unpaired)):
                 if used_unpaired[idx1]:
                     continue
@@ -562,67 +921,68 @@ class DiscreteFlowMatching(L.LightningModule):
                         best_idx2 = idx2
                 if best_idx2 is not None:
                     pos2, f2, tok2 = unpaired[best_idx2]
-                    # Pick a token ID not already used as an active pair or intra-fragment ring in f1/f2
-                    f1_rings = {t for (ff, t) in frag_token_pos if ff == f1 and t != tok1}
-                    f2_rings = {t for (ff, t) in frag_token_pos if ff == f2 and t != tok2}
-                    if tok1 not in active_pairs and tok1 not in f2_rings:
-                        target_tok = tok1
-                    elif tok2 not in active_pairs and tok2 not in f1_rings:
-                        target_tok = tok2
+                    if tok1 not in active_pairs and not has_intra_interval_collision(tok1, f1, f2):
+                        pref = tok1
+                    elif tok2 not in active_pairs and not has_intra_interval_collision(tok2, f1, f2):
+                        pref = tok2
                     else:
-                        target_tok = get_free_tok()
-                    used_toks.add(target_tok)
-                    seq_tensor[i, pos1] = target_tok
-                    seq_tensor[i, pos2] = target_tok
-                    pair_entry = [(pos1, f1), (pos2, f2)]
-                    active_pairs[target_tok] = pair_entry
-                    if not union(f1, f2):
-                        cycle_edges.append((target_tok, pair_entry[0], pair_entry[1]))
+                        pref = get_free_tok()
+                    commit_pair(pref, pos1, f1, pos2, f2)
                     used_unpaired[idx1] = True
                     used_unpaired[best_idx2] = True
 
-            # If a single leftover unpaired attachment remains on an isolated 2-token cap fragment (e.g. `.N%14`),
-            # absorb it into the adjacent fragment by masking its dot separator and orphan linkage token
-            # so it doesn't decode into a disconnected `.N` (ammonia) molecule.
+            # Pass 4B: Resolve EVERY remaining unpaired orphan (zero orphans survive)
+            leftover_by_frag = {}
             for idx1 in range(len(unpaired)):
                 if not used_unpaired[idx1]:
                     pos1, f1, tok1 = unpaired[idx1]
-                    if num_frags > 1 and comp_size[find(f1)] == 1 and frag_lens[f1] <= 2:
-                        s_pos, e_pos = frags[f1]
-                        dot_pos = s_pos - 1 if s_pos > 0 else e_pos
-                        if 0 <= dot_pos < L_i:
-                            batch_invalid_mask[i, dot_pos] = True
-                        batch_invalid_mask[i, pos1] = True
-                        any_invalid = True
+                    leftover_by_frag.setdefault(f1, []).append((pos1, tok1))
 
-            # Pass 4B: Splice any self-looped isolated residue (`N7[C@@H](...)C7=O`) into the nearest active edge
+            for f1, pos_tok_list in leftover_by_frag.items():
+                if comp_size[find(f1)] == 1 and len(pos_tok_list) == 2 and active_pairs:
+                    # 孤立片段恰有 2 个未配对接口 -> 转交 Pass 4C 拼接进主链
+                    p1, orig_tok = pos_tok_list[0]
+                    p2, _ = pos_tok_list[1]
+                    self_loop_frags.append((f1, p1, p2, orig_tok))
+                else:
+                    # 其余任何残余孤立连接符一律删除 (含普通残基与大环上的多余连接符)
+                    for pos1, _ in pos_tok_list:
+                        delete_pos.add(pos1)
+
+            # Pass 4C: Splice self-looped (or 2-orphan) isolated fragments into nearest active edge
             if self_loop_frags and active_pairs:
                 for f_id, p1, p2, orig_tok in self_loop_frags:
                     if comp_size[find(f_id)] > 1:
                         continue
-                    # Find the active edge closest in token position to p1
                     best_tokA = min(
                         active_pairs.keys(),
                         key=lambda tA: min(abs(active_pairs[tA][0][0] - p1), abs(active_pairs[tA][1][0] - p1)),
                     )
                     (pA1, fA1), (pA2, fA2) = active_pairs[best_tokA]
-                    new_tok = orig_tok if orig_tok not in active_pairs else get_free_tok()
-                    used_toks.add(new_tok)
-                    # Splice fA1 --(best_tokA)-- f_id(p1, p2) --(new_tok)-- fA2
-                    seq_tensor[i, p1] = best_tokA
-                    seq_tensor[i, p2] = new_tok
-                    seq_tensor[i, pA2] = new_tok
-                    active_pairs[best_tokA] = [(pA1, fA1), (p1, f_id)]
-                    active_pairs[new_tok] = [(p2, f_id), (pA2, fA2)]
+                    t1 = best_tokA if not has_intra_interval_collision(best_tokA, fA1, f_id) else get_free_tok()
+                    t2 = orig_tok if (
+                        orig_tok not in active_pairs
+                        and orig_tok != t1
+                        and not has_intra_interval_collision(orig_tok, f_id, fA2)
+                    ) else get_free_tok()
+                    used_toks.add(t1)
+                    used_toks.add(t2)
+                    if t1 != best_tokA:
+                        del active_pairs[best_tokA]
+                    seq[pA1] = t1
+                    seq[p1] = t1
+                    seq[p2] = t2
+                    seq[pA2] = t2
+                    active_pairs[t1] = [(pA1, fA1), (p1, f_id)]
+                    active_pairs[t2] = [(p2, f_id), (pA2, fA2)]
                     union(fA1, f_id)
 
             # --- Step 5: Bridge disconnected components using cycle edges ---
-            # Swapping a cycle edge (u1-v1) in component A with any edge (u2-v2) in component B
-            # opens the cycle and splices it into component B without disconnecting component A!
             if num_frags > 1 and cycle_edges:
                 for c_tok, (pC1, fC1), (pC2, fC2) in list(cycle_edges):
+                    if c_tok not in active_pairs:
+                        continue
                     r_cycle = find(fC1)
-                    # Look for any active edge in a different component
                     other_edge = None
                     for tokB, ((pB1, fB1), (pB2, fB2)) in active_pairs.items():
                         if find(fB1) != r_cycle:
@@ -630,11 +990,94 @@ class DiscreteFlowMatching(L.LightningModule):
                             break
                     if other_edge is not None:
                         tokB, (pB1, fB1), (pB2, fB2) = other_edge
-                        seq_tensor[i, pC2] = tokB
-                        seq_tensor[i, pB1] = c_tok
-                        active_pairs[c_tok] = [(pC1, fC1), (pB1, fB1)]
-                        active_pairs[tokB] = [(pC2, fC2), (pB2, fB2)]
+                        t_c = c_tok if not has_intra_interval_collision(c_tok, fC1, fB1) else get_free_tok()
+                        t_b = tokB if (
+                            tokB != t_c and not has_intra_interval_collision(tokB, fC2, fB2)
+                        ) else get_free_tok()
+                        used_toks.add(t_c)
+                        used_toks.add(t_b)
+                        if t_c != c_tok:
+                            del active_pairs[c_tok]
+                        if t_b != tokB:
+                            del active_pairs[tokB]
+                        seq[pC1] = t_c
+                        seq[pB1] = t_c
+                        seq[pC2] = t_b
+                        seq[pB2] = t_b
+                        active_pairs[t_c] = [(pC1, fC1), (pB1, fB1)]
+                        active_pairs[t_b] = [(pC2, fC2), (pB2, fB2)]
                         union(fC1, fB1)
+
+            # --- Step 6: Prune remaining unbridgeable disconnected components ---
+            if num_frags > 1:
+                comp_frags = {}
+                for f_id in range(num_frags):
+                    comp_frags.setdefault(find(f_id), []).append(f_id)
+                if len(comp_frags) > 1:
+                    # 保留总 Token 长度最大的主连通分量，删除其余游离碎片与多余分隔符
+                    main_root = max(
+                        comp_frags.keys(),
+                        key=lambda r: (sum(frag_lens[f] for f in comp_frags[r]), len(comp_frags[r])),
+                    )
+                    keep_frags = set(comp_frags[main_root])
+                    for f_id in range(num_frags):
+                        if f_id not in keep_frags:
+                            s_pos, e_pos = frags[f_id]
+                            for pos in range(s_pos, e_pos):
+                                delete_pos.add(pos)
+                    kept_sorted = sorted(keep_frags)
+                    for f_id in range(1, num_frags):
+                        dot_p = frags[f_id][0] - 1
+                        if dot_p >= 0 and dot_token_id is not None and int(seq[dot_p]) == dot_token_id:
+                            delete_pos.add(dot_p)
+                    for f_id in kept_sorted[1:]:
+                        dot_p = frags[f_id][0] - 1
+                        if dot_p >= 0 and dot_token_id is not None and int(seq[dot_p]) == dot_token_id:
+                            delete_pos.discard(dot_p)
+
+            # --- Step 7: Compact deletions left & write back ---
+            if not delete_pos:
+                # 零删除快速路径：对合法样本完全等价于原逻辑
+                seq_tensor[i, :L_i] = torch.from_numpy(seq).to(seq_tensor.device)
+                for j in mask_pos:
+                    batch_invalid_mask[i, j] = True
+                    any_invalid = True
+            else:
+                new_seq = []
+                mask_set_new = set()
+                for j in range(L_i):
+                    if j in delete_pos:
+                        continue
+                    if j in mask_pos:
+                        mask_set_new.add(len(new_seq))
+                    new_seq.append(int(seq[j]))
+
+                # 最终安全过滤：确保删除后不会产生首尾句号或连续句号
+                cleaned_seq = []
+                cleaned_masks = []
+                for idx_n, tok_n in enumerate(new_seq):
+                    if dot_token_id is not None and tok_n == dot_token_id:
+                        if len(cleaned_seq) == 0 or cleaned_seq[-1] == dot_token_id:
+                            continue
+                    if idx_n in mask_set_new:
+                        cleaned_masks.append(len(cleaned_seq))
+                    cleaned_seq.append(tok_n)
+                while cleaned_seq and dot_token_id is not None and cleaned_seq[-1] == dot_token_id:
+                    cleaned_seq.pop()
+                    cleaned_masks = [m for m in cleaned_masks if m < len(cleaned_seq)]
+
+                if len(cleaned_seq) == 0:
+                    cleaned_seq = [self.mask_token_id]
+                    cleaned_masks = [0]
+
+                new_L = len(cleaned_seq)
+                seq_tensor[i, :new_L] = torch.tensor(cleaned_seq, dtype=seq_tensor.dtype, device=seq_tensor.device)
+                if new_L < L_i:
+                    seq_tensor[i, new_L:L_i] = fill_tail_id
+                length_tensor[i] = new_L
+                for m_idx in cleaned_masks:
+                    batch_invalid_mask[i, m_idx] = True
+                    any_invalid = True
 
         return batch_invalid_mask, any_invalid
 
